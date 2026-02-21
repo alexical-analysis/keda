@@ -1,0 +1,169 @@
+# like the go package, required at the top of every file
+pak start
+
+# this loads all the assets into a pseudo file system (it actually packs them into the ROM though)
+# PNG's produced with keda specific tools can contain metadata that the compiler can read directly
+# If not the system will look for a ".conf" file that matches the asset and has details about how
+# the sheet it layed out. As a last result, the compiler will make it's best guess on how to interpret
+# the sheet
+assets (
+  "./assets/player_sheet.png"
+  "./assets/enemy_sheet.png"
+  # include support for both gfx and audio assets
+  "./assets/menu.mp3"
+)
+
+# plug is how you get other paks each pak is a single file
+plug (
+  input
+  math
+  monster
+)
+
+# type hints like this work as interfaces
+hint maybeScene = < final update<()> | none >
+
+# use meta-tables like lua, unlike lua though, once created, you can never add or
+# remove elements from the table. This is a small tradeoff that makes it easier to
+# compile the code since we know exactly how large types will be.
+new mainMap = {
+  # this is an empty list, unlike lua we use actual lists which makes keda tables less
+  # flexible but hopefully a lot easier to optimize. Because there's no type hint here
+  # we still have to wrap the values in an interface style type.
+  # however, with a little type hinting we could maybe make things faster.
+  new entities = [],
+  # simple boolean values are supported, also this member includes the slow keyword
+  new ready = false,
+  # the slow keyword means that this will automatically spill over into the EWRAM instead
+  # of living in the IWRAM. This allows the developer to hint to the compiler that it's ok
+  # that something is slow. PGO can warn if this is not matching actuall usage patterns
+  # durring testing
+  #
+  # This might be a bad idea though to give developers controll like this...
+  slow new highScore = newScoreTable(),
+  final init = (){
+    # add the player
+    new player = new_mob(
+      # use the player input as the "ai" for this mob
+      ai = input.ai,
+      # load the player sprite sheet for this mobs gfx, this is a smart function that will
+      # allocate the sprites into vram but that will mean the developer will have to remember
+      # to unload assets that are no longer in use. Maybe I should have some sort of mob.despawn()
+      # function that does the cleanup automatically. That starts to get into manual-memory-management
+      # though so maybe this could be rolled into the GC somehow (oh ya, I want to use a tri-color GC
+      # to do concurrent mark and sweep across multiple frames)
+      ss = assets.load_ss("./assets/player_sheet.png")
+      # set the staring position, use the new_v2 function
+      # to create a new vector 2
+      pos = math.new_v2(0, 0)
+    )
+    # you can reference "sibling member" here as if they were in the parent scope
+    entities.push(player)
+
+    # add the camera that tracks the player
+    new camera = new_camera(player)
+    entities.push(camera)
+
+    # add a few monsters
+    new monster = new_mob(
+      ai = monster.ai,
+      ss = assets.load_ss("./assets/enemy_sheet.png")
+      pos = math.new_v2(10, 10)
+    )
+    for i in 0..5 {
+      # by default, everything get's passed around by reference (even small types like numbers)
+      # you can copy things by using the copy builtin which will do a deep copy.
+      # I feel like this is actually a little more intuitive than the other way around.
+      # You can tell a new dev, hey here's your monster, if you pass it around, it will get changed
+      # If you don't want it to change, make if 'final' instead of 'new' or use the copy() fn
+      new mob = copy(monster)
+      mob.pos.x += 10
+      entities.push(mob)
+    }
+  },
+  final update = () {
+    # make sure to run init the first time update is called
+    if !ready {
+      init()
+      ready = true
+    }
+
+    # all numbers in keda are 16.16 fix point numbers unless the
+    # type hint explicily says they are 'int' (integer numbers)
+    # or 'nat' (natural numbers/ positive numbers)
+    # all integers are 32-bits
+    new count nat = 0
+    for ent in entities {
+      # you could also do ent.update() but that will panic if there's no update
+      # ent?update() will just skip the call if it dosen't exist. You could also
+      # include a < .update:fn > type hit and then the coomplie can ensure you
+      # never have to worry about this missing
+      ent?update()
+      count += 1
+    }
+
+    # shadowing is allowed ONLY if the identifier was a 'new' and then becomes a
+    # 'final' as a way to lock in a value
+    final count = count
+    return count
+  },
+  # none is like nil or null, it usese the maybeScene type hint so we have some
+  # idea of what's included here
+  new done maybeScene = none,
+}
+
+# this creates a type with a structural requirement that mainMap 
+# must have an update field that is final and must be a function,
+# it also has a field called done that implements the maybeScene
+# type hint you can just omit these types but including them can 
+# help the compiler optimize your code
+new scene < final update<()>, new done<maybeScene> > = mainMap 
+
+# nominal typing is also supported to make things go really fast
+# the rule keyword here bascially says if you use this type hint
+# it's not a hit, but a rule. Everything here must be included
+# in your table and nothing extra can be added
+rule mainMenu <
+  new entities<[menuEnt]>
+  new done<maybeScene>
+  final init<()>
+  final update<(final t)>
+>
+
+# create a new mainMenu type, pass in continue information in case
+# we want to jump back into the last session that was played
+final newMainMenu = (final continue) mainMenu {
+  return {
+    new entities = [],
+    new done = none,
+    final init = () {
+      # todo
+    }
+    final update = (final t) {
+      # todo
+    }
+  }
+}
+
+# update60, update30, and update15 are all supported but only one of them
+# can be use in a game
+final update60 = (){
+    scene.update()
+    if scene.done {
+      # set up the next scene
+      scene = scene.done
+    }
+}
+
+# this get's called after vblank so this is where gfx get coppied
+# given we'll probably do a lot of the copying in the runtime, do we
+# even need this?
+final draw = () {}
+
+# an additional cool idea would be to creat an "interpreter" that makes development
+# and debugging easier for devs. What would be really cool would be to add profile 
+# driven optimizations here so that as the game is played we can actually generate
+# runtime specific optimizations sort of like a JIT system but those optimizations
+# can be compiled into the game iteslf. As a bonus, that would also encourage developers
+# to playtest their game as it would actually make the game run better
+
